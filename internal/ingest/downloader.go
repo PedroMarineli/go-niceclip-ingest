@@ -46,10 +46,29 @@ func RunIngestPipeline(st *store.Store, req models.JobProcessRequest, onProgress
 		if resolved == "" {
 			return nil, fmt.Errorf("arquivo local não encontrado: %s", req.FilePath)
 		}
-		videoPath = resolved
 		videoHash = HashSourceKey(resolved)
 		stem := strings.TrimSuffix(filepath.Base(resolved), filepath.Ext(resolved))
 		videoTitle = strings.ReplaceAll(stem, "_", " ")
+
+		ext := strings.ToLower(filepath.Ext(resolved))
+		if ext != ".mp4" && ext != ".webm" {
+			mp4Target := filepath.Join(st.MediaDir, fmt.Sprintf("cached_%s.mp4", videoHash))
+			if !fileExists(mp4Target) {
+				onProgress(10.0, "Normalização MP4 Web", "Convertendo container/áudio para MP4 H.264/AAC compatível com navegador...")
+				// Tenta remux rápido mantendo o stream de vídeo H.264 e convertendo apenas o áudio (ex: PCM -> AAC)
+				remuxCmd := exec.Command("ffmpeg", "-y", "-i", resolved, "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", mp4Target)
+				if err := remuxCmd.Run(); err != nil {
+					// Fallback para recodificação completa ultrafast caso o codec de vídeo não seja H.264
+					transCmd := exec.Command("ffmpeg", "-y", "-i", resolved, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", mp4Target)
+					if out, err2 := transCmd.CombinedOutput(); err2 != nil {
+						return nil, fmt.Errorf("falha ao normalizar vídeo para MP4: %v (%s)", err2, string(out))
+					}
+				}
+			}
+			videoPath = mp4Target
+		} else {
+			videoPath = resolved
+		}
 	} else if req.VideoURL != "" {
 		videoHash = HashSourceKey(req.VideoURL)
 		cachedName := fmt.Sprintf("cached_%s.mp4", videoHash)
@@ -188,3 +207,4 @@ func fileExists(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && !info.IsDir()
 }
+

@@ -103,3 +103,4 @@ func SaveEnergyJSON(targetPath string, m *models.AudioEnergyMap) error {
 	}
 	return os.WriteFile(targetPath, b, 0644)
 }
+

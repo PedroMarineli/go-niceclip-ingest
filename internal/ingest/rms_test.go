@@ -49,3 +49,4 @@ func TestComputeWAVAudioEnergy(t *testing.T) {
 		t.Fatalf("esperava janela máxima normalizada em 1.0, obtido %.3f", energy.Points[1].RMS)
 	}
 }
+

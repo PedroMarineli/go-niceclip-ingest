@@ -16,3 +16,4 @@ WORKDIR /app
 COPY --from=builder /out/go-niceclip-ingest /app/go-niceclip-ingest
 
 ENTRYPOINT ["/app/go-niceclip-ingest"]
+
