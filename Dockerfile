@@ -1,0 +1,18 @@
+# Multi-stage Dockerfile para go-niceclip-ingest
+FROM golang:1.22-alpine AS builder
+
+WORKDIR /workspace
+COPY go-niceclip-pkg ./go-niceclip-pkg
+COPY go-niceclip-ingest ./go-niceclip-ingest
+
+WORKDIR /workspace/go-niceclip-ingest
+RUN go test ./... -v
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/go-niceclip-ingest ./cmd/ingest
+
+FROM alpine:3.19
+RUN apk add --no-cache ffmpeg python3 py3-pip ca-certificates tzdata && \
+    pip3 install --break-system-packages --no-cache-dir yt-dlp
+WORKDIR /app
+COPY --from=builder /out/go-niceclip-ingest /app/go-niceclip-ingest
+
+ENTRYPOINT ["/app/go-niceclip-ingest"]
