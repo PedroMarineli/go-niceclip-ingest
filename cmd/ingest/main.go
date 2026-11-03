@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/pedro/go-niceclip-ingest/internal/ingest"
@@ -14,11 +16,33 @@ import (
 	"github.com/pedro/go-niceclip-pkg/store"
 )
 
+type activeJobCancel struct {
+	mu      sync.Mutex
+	cancels map[string]context.CancelFunc
+	actions map[string]string
+}
+
 func main() {
 	st := store.NewStore(os.Getenv("DATA_DIR"))
 	br := broker.NewBroker(os.Getenv("REDIS_ADDR"))
+	br.StartHeartbeat("ingest")
 
-	log.Printf("📥 go-niceclip-ingest v4.0 ouvindo fila Redis %s (DataDir: %s)", broker.QueueIngest, st.DataDir)
+	ctrl := &activeJobCancel{
+		cancels: make(map[string]context.CancelFunc),
+		actions: make(map[string]string),
+	}
+
+	br.SubscribeCancel(func(jobID, action string) {
+		ctrl.mu.Lock()
+		ctrl.actions[jobID] = action
+		if fn, ok := ctrl.cancels[jobID]; ok {
+			log.Printf("[ingest] Sinal '%s' recebido para job %s — interrompendo processo atual...", action, jobID)
+			fn()
+		}
+		ctrl.mu.Unlock()
+	})
+
+	log.Printf("📥 go-niceclip-ingest v4.1 ouvindo fila Redis %s (DataDir: %s)", broker.QueueIngest, st.DataDir)
 
 	for {
 		qm, err := br.Pop(broker.QueueIngest, 5)
@@ -38,11 +62,43 @@ func main() {
 			hostURL = "http://localhost:8000"
 		}
 
-		res, err := ingest.RunIngestPipeline(st, req, func(pct float64, stage, msg string) {
+		ctx, cancel := context.WithCancel(context.Background())
+		ctrl.mu.Lock()
+		ctrl.cancels[jobID] = cancel
+		delete(ctrl.actions, jobID)
+		ctrl.mu.Unlock()
+
+		res, err := ingest.RunIngestPipeline(ctx, st, req, func(pct float64, stage, msg string) {
+			ctrl.mu.Lock()
+			act := ctrl.actions[jobID]
+			ctrl.mu.Unlock()
+			if ctx.Err() != nil || act == "cancel" || br.GetLiveStopAction(jobID) == "cancel" {
+				return
+			}
 			ev := models.NewProgressEvent(jobID, models.StatusDownloading, pct, stage, msg)
 			st.UpdateJobProgress(ev)
 			br.PublishProgress(ev)
 		})
+
+		ctrl.mu.Lock()
+		action := ctrl.actions[jobID]
+		delete(ctrl.cancels, jobID)
+		ctrl.mu.Unlock()
+		cancel()
+
+		if action == "cancel" || br.GetLiveStopAction(jobID) == "cancel" {
+			cancelMsg := "Processamento cancelado pelo usuário."
+			if job, ok := st.GetJob(jobID); ok {
+				job.Status = models.StatusFailed
+				job.Stage = "Cancelado"
+				job.Message = cancelMsg
+				job.Error = &cancelMsg
+				job.UpdatedAt = float64(time.Now().Unix())
+				st.UpsertJob(*job)
+			}
+			br.PublishProgress(models.NewProgressEvent(jobID, models.StatusFailed, 0, "Cancelado", cancelMsg))
+			continue
+		}
 
 		if err != nil {
 			log.Printf("[ingest] Erro no job %s: %v", jobID, err)
@@ -59,7 +115,8 @@ func main() {
 			continue
 		}
 
-		// Atualiza registro completo no PostgreSQL com os artefatos de ingestão (AudioEnergyMap JSONB, WAV e Vídeo)
+
+		// MODO VOD PADRÃO: Atualiza registro completo no PostgreSQL com AudioEnergyMap JSONB, WAV e Vídeo
 		job, ok := st.GetJob(jobID)
 		if !ok {
 			now := float64(time.Now().Unix())
@@ -87,7 +144,6 @@ func main() {
 
 		br.PublishProgress(models.NewProgressEvent(jobID, models.StatusTranscribing, 28.0, "Fila Neural AI", "Encaminhado para py-niceclip-ai (Faster-Whisper + OpenCV)..."))
 
-		// Encaminha para a fila niceclip:queue:ai
 		br.Enqueue(broker.QueueAI, jobID, map[string]interface{}{
 			"job_id":       jobID,
 			"video_path":   res.VideoPath,

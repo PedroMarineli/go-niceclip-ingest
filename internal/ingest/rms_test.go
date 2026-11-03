@@ -50,3 +50,66 @@ func TestComputeWAVAudioEnergy(t *testing.T) {
 	}
 }
 
+func TestComputeWAVAudioEnergy_Silence(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "silence_16k.wav")
+	f, err := os.Create(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr := make([]byte, 44)
+	copy(hdr[0:4], "RIFF")
+	copy(hdr[8:12], "WAVE")
+	binary.LittleEndian.PutUint32(hdr[24:28], 16000)
+	_, _ = f.Write(hdr)
+
+	// 1 segundo de silêncio (amostras zeradas)
+	buf := make([]byte, 16000*2)
+	_, _ = f.Write(buf)
+	f.Close()
+
+	energy, err := ComputeWAVAudioEnergy(tmp, 0.5)
+	if err != nil {
+		t.Fatalf("erro ao calcular energia de silêncio: %v", err)
+	}
+	if len(energy.Points) != 2 {
+		t.Fatalf("esperado 2 janelas, obtido %d", len(energy.Points))
+	}
+	for i, pt := range energy.Points {
+		if pt.RMS != 0.0 {
+			t.Errorf("ponto %d RMS esperado 0.0, obteve %.3f", i, pt.RMS)
+		}
+	}
+	if energy.MaxRMS != 0.0 {
+		t.Errorf("MaxRMS esperado 0.0, obteve %.3f", energy.MaxRMS)
+	}
+}
+
+func TestComputeWAVAudioEnergy_DefaultWindow(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "default_window.wav")
+	f, err := os.Create(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr := make([]byte, 44)
+	copy(hdr[0:4], "RIFF")
+	copy(hdr[8:12], "WAVE")
+	binary.LittleEndian.PutUint32(hdr[24:28], 16000)
+	_, _ = f.Write(hdr)
+	buf := make([]byte, 8000*2) // 0.5s
+	_, _ = f.Write(buf)
+	f.Close()
+
+	// Passando windowSec <= 0 deve adotar 0.5s padrão
+	energy, err := ComputeWAVAudioEnergy(tmp, -1.0)
+	if err != nil {
+		t.Fatalf("erro inesperado: %v", err)
+	}
+	if energy.WindowSec != 0.5 {
+		t.Errorf("esperava WindowSec 0.5, obteve %.2f", energy.WindowSec)
+	}
+	if len(energy.Points) != 1 {
+		t.Errorf("esperava 1 ponto, obteve %d", len(energy.Points))
+	}
+}
+
+
