@@ -11,9 +11,13 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/go-niceclip-inges
 
 FROM alpine:3.19
 RUN apk add --no-cache ffmpeg python3 py3-pip nodejs ca-certificates tzdata && \
-    pip3 install --break-system-packages --no-cache-dir yt-dlp
+    pip3 install --break-system-packages --no-cache-dir yt-dlp && \
+    addgroup -g 10001 -S niceclip && \
+    adduser -u 10001 -S niceclip -G niceclip
 WORKDIR /app
-COPY --from=builder /out/go-niceclip-ingest /app/go-niceclip-ingest
+COPY --from=builder --chown=niceclip:niceclip /out/go-niceclip-ingest /app/go-niceclip-ingest
+RUN mkdir -p /app/data && chown -R niceclip:niceclip /app
 
+USER niceclip
 ENTRYPOINT ["/app/go-niceclip-ingest"]
 
